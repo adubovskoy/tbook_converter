@@ -132,3 +132,40 @@ func TestDoneWithError(t *testing.T) {
 		t.Fatalf("bad failed done event: %s", buf.String())
 	}
 }
+
+func TestBatchLineRepeatsThePhaseProgress(t *testing.T) {
+	var buf bytes.Buffer
+	s := New(&buf)
+	s.Batch("glossary", BatchInfo{ID: "b0", Status: "submitted", Total: 4})
+	s.Update("translate", "ru", 0, 100)
+	s.Batch("translate", BatchInfo{ID: "b1", Status: "in_progress", Done: 3, Total: 7, ExpiresAt: "2026-11-20T10:57:00Z"})
+	s.Batch("translate", BatchInfo{ID: "b1", Status: "in_progress", Done: 3, Total: 7}) // never deduplicated
+	s.Final("translate", "ru", 100, 100)
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("want 5 lines, got %d:\n%s", len(lines), buf.String())
+	}
+	var ev struct {
+		Phase, Target string
+		Done, Total   int
+		Batch         *BatchInfo
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil || ev.Phase != "glossary" || ev.Total != 0 || ev.Batch == nil || ev.Batch.Total != 4 {
+		t.Errorf("glossary batch line: %s (%v)", lines[0], err)
+	}
+	ev.Batch = nil
+	if err := json.Unmarshal([]byte(lines[2]), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Phase != "translate" || ev.Target != "ru" || ev.Done != 0 || ev.Total != 100 {
+		t.Errorf("batch line lost the phase's own progress: %s", lines[2])
+	}
+	if ev.Batch == nil || ev.Batch.ID != "b1" || ev.Batch.Done != 3 || ev.Batch.Total != 7 || ev.Batch.ExpiresAt == "" {
+		t.Errorf("batch object: %s", lines[2])
+	}
+	// A plain update line carries no batch object.
+	if strings.Contains(lines[1], `"batch"`) || strings.Contains(lines[4], `"batch"`) {
+		t.Errorf("update lines must not carry a batch object:\n%s", buf.String())
+	}
+}

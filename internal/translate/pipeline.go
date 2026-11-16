@@ -780,6 +780,11 @@ func (p *Pipeline) runPhase(ctx context.Context, system string, items []item, ta
 	// The phase's closing progress line is guaranteed even when retries leave
 	// sentences behind (done < total then; the leftovers warning explains why).
 	defer func() { p.Progress.Final(ph.String(), target, len(items)-len(remaining), len(items)) }()
+	// A batch phase reports nothing until its batch returns, possibly hours
+	// later: open it with a line so the wait has a phase and a total to show.
+	if p.Client.Batched() {
+		p.Progress.Update(ph.String(), target, 0, len(items))
+	}
 	for round := 0; round < maxRounds && len(remaining) > 0; round++ {
 		p.mu.Lock()
 		p.leftSents = len(remaining)

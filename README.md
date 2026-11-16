@@ -440,6 +440,9 @@ What changes:
   `--provider-sort` is ignored (the Batch API rejects it).
 - **`--stats` cost** is the batch's charge shared out by tokens: OpenRouter
   prices the batch, not the request.
+- **`--progress-file`** gains a line per batch state change while a phase waits:
+  the usual `phase`/`target`/`done`/`total` plus a `batch` object (`id`,
+  `status`, requests `done`/`total`, `expires_at`).
 
 A failed or refused batch (no credits, a model without a batch variant) aborts
 the run with OpenRouter's message. Batch mode is unavailable on accounts that

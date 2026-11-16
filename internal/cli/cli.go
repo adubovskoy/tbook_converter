@@ -805,8 +805,23 @@ func clientOptions(cfg *config.Config, model string, temperature float64) transl
 		// In-flight batches of a ":batch" model are journaled beside the cache,
 		// so the re-run after an interrupted wait collects them.
 		BatchDir: filepath.Join(cfg.CacheDir, "batches"),
-		OnBatch:  func(e translate.BatchEvent) { fmt.Printf("\n[%s] %s\n", time.Now().Format("15:04:05"), e) },
+		OnBatch:  reportBatch,
 	}
+}
+
+// reportBatch shows one step of a batch's life on the terminal and, with
+// --progress-file, to the supervisor: without it a batch phase looks dead for
+// as long as the provider takes.
+func reportBatch(e translate.BatchEvent) {
+	fmt.Printf("\n[%s] %s\n", time.Now().Format("15:04:05"), e)
+	if e.Phase == "" {
+		return
+	}
+	info := progress.BatchInfo{ID: e.ID, Status: e.Status, Done: e.Completed, Total: e.Requests}
+	if !e.ExpiresAt.IsZero() {
+		info.ExpiresAt = e.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	progressLog.Batch(e.Phase, info)
 }
 
 // checkPassKeys fails early when the judge or escalator runs on another

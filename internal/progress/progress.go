@@ -8,6 +8,20 @@
 //	{"ts":"…","phase":"assemble","done":1,"total":1}
 //	{"ts":"…","phase":"done","ok":true}
 //
+// While a phase waits on an asynchronous provider batch (an OpenRouter ":batch"
+// model) nothing moves for minutes or hours, so every change in the batch's
+// state adds a line that repeats the phase's last done/total and carries a
+// "batch" object:
+//
+//	{"ts":"…","phase":"translate","target":"ru","done":0,"total":9391,
+//	 "batch":{"id":"batch-…","status":"in_progress","done":120,"total":587,"expires_at":"2026-11-20T10:57:00Z"}}
+//
+// batch.status is "submitted", "resumed" (found in the journal of an earlier
+// run) or the provider's own: validating, in_progress, finalizing, completed,
+// failed, expired, cancelled. batch.done/total count REQUESTS, not sentences.
+// A phase with no progress lines of its own (glossary) reports done and total
+// as 0. These lines only appear in batch mode.
+//
 // Updates are throttled to at most ~2 lines/sec per phase+target; the final
 // line of a phase is always written. A nil *Sink discards everything, so
 // callers never need to check whether the flag is set.
@@ -17,6 +31,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -106,6 +121,42 @@ func (s *Sink) write(phase, target string, done, total int, force bool) {
 	}
 	s.encode(updateEvent{TS: ts(now), Phase: phase, Target: target, Done: done, Total: total})
 	s.last[key] = entry{t: now, done: done, total: total}
+}
+
+// BatchInfo is the state of the provider batch a phase is waiting on.
+type BatchInfo struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Done      int    `json:"done"`  // requests answered so far
+	Total     int    `json:"total"` // requests in the batch
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// batchEvent is an update line with the batch the phase is waiting on.
+type batchEvent struct {
+	updateEvent
+	Batch BatchInfo `json:"batch"`
+}
+
+// Batch reports a change in the state of the batch a phase is waiting on.
+// Never throttled: a batch changes state a few times an hour. The line repeats
+// the phase's most recent done/total (0/0 before its first line), so a
+// consumer that only reads those keeps showing the right progress.
+func (s *Sink) Batch(phase string, b BatchInfo) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ev := batchEvent{updateEvent: updateEvent{TS: ts(s.now()), Phase: phase}, Batch: b}
+	var latest time.Time
+	for key, e := range s.last {
+		if p, target, _ := strings.Cut(key, "|"); p == phase && !e.t.Before(latest) {
+			latest = e.t
+			ev.Target, ev.Done, ev.Total = target, e.done, e.total
+		}
+	}
+	s.encode(ev)
 }
 
 // Done writes the terminal event: {"phase":"done","ok":true} on success,

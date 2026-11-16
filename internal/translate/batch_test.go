@@ -422,3 +422,22 @@ func TestBatchVariantSharesTheCacheNamespace(t *testing.T) {
 		t.Errorf("Workers: a batch client must not cap the phase, a sync one must")
 	}
 }
+
+// Events name the pass that is waiting, so a supervisor can attach the wait
+// to a phase of its own progress display.
+func TestBatchEventsCarryThePhase(t *testing.T) {
+	f := newFakeBatchAPI(t)
+	var mu sync.Mutex
+	var seen []string
+	c := f.client(t.TempDir(), func(o *Options) {
+		o.OnBatch = func(e BatchEvent) { mu.Lock(); seen = append(seen, e.Phase+":"+e.Status); mu.Unlock() }
+	})
+	if _, err := c.TranslateText(WithPhase(context.Background(), "translate"), "sys", `[{"id":"1","src":"Hi"}]`); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) < 2 || seen[0] != "translate:submitted" || seen[len(seen)-1] != "translate:completed" {
+		t.Errorf("events %v, want translate:submitted … translate:completed", seen)
+	}
+}

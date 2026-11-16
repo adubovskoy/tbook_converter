@@ -70,6 +70,7 @@ const (
 // cancelled).
 type BatchEvent struct {
 	ID        string
+	Phase     string // the pass waiting on it: glossary, translate, align, judge, …
 	Status    string
 	Requests  int
 	Completed int
@@ -205,6 +206,7 @@ type batchRecord struct {
 
 type batchWaiter struct {
 	ctx   context.Context
+	phase string
 	id    string
 	shape string
 	body  []byte
@@ -225,6 +227,7 @@ type batchReply struct {
 // batchWatch is one batch being polled, and the calls waiting on it.
 type batchWatch struct {
 	id      string
+	phase   string // of the first call that waited on it; set before the watch starts
 	ids     []string
 	waiters map[string][]*batchWaiter // by custom id; guarded by batcher.mu
 	polling bool                      // guarded by batcher.mu
@@ -291,7 +294,8 @@ func (b *batcher) emit(e BatchEvent) {
 // until its batch has answered (or ctx ends — the batch itself lives on and
 // the journal lets the next run pick it up).
 func (b *batcher) do(ctx context.Context, r *chatRequest, payload []byte, rec *statRec) (string, time.Duration, error) {
-	w := &batchWaiter{ctx: ctx, id: batchRequestID(r), shape: batchShape(r), body: payload, ch: make(chan batchReply, 1)}
+	w := &batchWaiter{ctx: ctx, phase: phaseOf(ctx), id: batchRequestID(r), shape: batchShape(r),
+		body: payload, ch: make(chan batchReply, 1)}
 	b.mu.Lock()
 	b.queue = append(b.queue, w)
 	b.queueBytes += len(payload)
@@ -352,7 +356,7 @@ func (b *batcher) dispatch(ws []*batchWaiter) {
 		if bw := b.inflight[w.id]; bw != nil {
 			bw.waiters[w.id] = append(bw.waiters[w.id], w)
 			if !bw.polling {
-				bw.polling = true
+				bw.polling, bw.phase = true, w.phase
 				resume = append(resume, bw)
 			}
 			continue
@@ -368,7 +372,7 @@ func (b *batcher) dispatch(ws []*batchWaiter) {
 	b.mu.Unlock()
 
 	for _, bw := range resume {
-		b.emit(BatchEvent{ID: bw.id, Status: "resumed", Requests: len(bw.ids)})
+		b.emit(BatchEvent{ID: bw.id, Phase: bw.phase, Status: "resumed", Requests: len(bw.ids)})
 		go b.watch(bw)
 	}
 	for _, shape := range shapes {
@@ -419,7 +423,7 @@ func (b *batcher) submit(reqs []*batchWaiter, waiters map[string][]*batchWaiter)
 		time.Sleep(backoff(attempt, retryAfter))
 	}
 
-	bw := &batchWatch{id: obj.ID, polling: true, waiters: map[string][]*batchWaiter{}}
+	bw := &batchWatch{id: obj.ID, phase: reqs[0].phase, polling: true, waiters: map[string][]*batchWaiter{}}
 	b.mu.Lock()
 	for _, w := range reqs {
 		bw.ids = append(bw.ids, w.id)
@@ -429,7 +433,7 @@ func (b *batcher) submit(reqs []*batchWaiter, waiters map[string][]*batchWaiter)
 	b.mu.Unlock()
 	b.saveRecord(batchRecord{ID: obj.ID, Model: b.c.opts.Model, Created: obj.CreatedAt, Requests: bw.ids})
 	ev := b.event(&obj)
-	ev.Status, ev.Requests = "submitted", len(reqs)
+	ev.Phase, ev.Status, ev.Requests = bw.phase, "submitted", len(reqs)
 	b.emit(ev)
 	b.watch(bw)
 }
@@ -498,6 +502,7 @@ func (b *batcher) watch(bw *batchWatch) {
 		if line := fmt.Sprintf("%s %d %d", obj.Status, obj.Counts.Completed, obj.Counts.Failed); line != shown {
 			shown = line
 			ev := b.event(&obj)
+			ev.Phase = bw.phase
 			if strings.Contains(strings.ToLower(ev.Message), "reasoning is mandatory") {
 				ev.Message = "this model cannot switch reasoning off; resubmitting at the minimal effort tier (nothing was charged)"
 			}
