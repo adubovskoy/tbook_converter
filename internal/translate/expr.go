@@ -227,7 +227,7 @@ func (p *Pipeline) prepareExpressions(ctx context.Context, sentences []*tbook.Se
 		var mu sync.Mutex
 		for round := 0; round < maxRounds && len(pending) > 0; round++ {
 			g, gctx := errgroup.WithContext(WithPhase(ctx, "expr"))
-			g.SetLimit(max(1, p.Concurrency))
+			g.SetLimit(p.Client.Workers(p.Concurrency))
 			for i := 0; i < len(pending); i += size {
 				batch := pending[i:min(i+size, len(pending))]
 				g.Go(func() error {

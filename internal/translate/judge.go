@@ -110,7 +110,7 @@ func Judge(ctx context.Context, jc *Client, cacheDir, source string, targets []s
 		}
 		sys := judgeSystemPrompt(LangName(source), LangName(target))
 		g, gctx := errgroup.WithContext(ctx)
-		g.SetLimit(max(1, concurrency))
+		g.SetLimit(jc.Workers(concurrency))
 		for _, batch := range batches {
 			g.Go(func() error {
 				// Short per-batch ids ("1", "2", …): a cheap model reliably
@@ -247,7 +247,7 @@ func alignPairs(s *tbook.Sentence, tr tbook.Translation) [][2]string {
 
 func judgeKey(model, source, target, src, trText string, pairs [][2]string) string {
 	pj, _ := json.Marshal(pairs)
-	raw := JudgeVersion + "|" + model + "|" + source + "|" + target + "|" + src + "|" + trText + "|" + string(pj)
+	raw := JudgeVersion + "|" + BaseModel(model) + "|" + source + "|" + target + "|" + src + "|" + trText + "|" + string(pj)
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }

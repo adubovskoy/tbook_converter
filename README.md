@@ -405,6 +405,46 @@ pass) and buys less than on gonka, because gemini-class models make far fewer of
 the agreement and non-word errors the pass exists to fix. Measure before paying
 for it on a long book.
 
+### Half price, hours later: OpenRouter batch models
+
+Any OpenRouter id ending in `:batch` — `google/gemini-3.8-flash:batch`,
+`google/gemini-4-carbon:batch` — is the same model at about half the per-token
+price, served only by OpenRouter's asynchronous
+[Batch API](https://openrouter.ai/docs/guides/features/batch-api). Pass it like
+any other model (`--model`, `MODEL=`, also `--judge-model` / `--escalate-model`):
+
+```bash
+./convert book.epub --model google/gemini-3.8-flash:batch
+```
+
+What changes:
+
+- **Each phase is one batch.** Every request of a phase is submitted together and
+  the run waits for the whole batch, so `--concurrency` does not apply. OpenRouter
+  promises 24 h (96 h on Google). Measured on 2026-11-16 with batches of 1–10
+  requests: 4 to 81 minutes each, and size did not predict which (a whole-book
+  batch has not been timed yet). A conversion
+  is several batches in a row — glossary (one or two), translate, a retry wave for
+  replies that did not parse, the LLM align leftovers, the judge if it is on —
+  so plan for hours, not minutes.
+- **Interrupting is safe.** Batch ids are journaled in `<cache-dir>/batches/`.
+  After Ctrl-C, a crash or a reboot, re-run the same command: it finds its
+  requests in the journal and collects the batch that is already paid for
+  instead of submitting it again.
+- **The cache is shared with the synchronous model.** `:batch` is not part of the
+  cache key, which gives two shortcuts: build the glossary synchronously first
+  (`--only-glossary --model google/gemini-3.8-flash`, seconds and cents), and
+  mop up the last few sentences of a batch run by re-running with the plain id
+  instead of waiting out another batch.
+- **Routing.** `--provider-order` becomes the batch's provider allow-list;
+  `--provider-sort` is ignored (the Batch API rejects it).
+- **`--stats` cost** is the batch's charge shared out by tokens: OpenRouter
+  prices the batch, not the request.
+
+A failed or refused batch (no credits, a model without a batch variant) aborts
+the run with OpenRouter's message. Batch mode is unavailable on accounts that
+require Zero Data Retention: OpenRouter keeps batch data for 30 days.
+
 ### What does not work (don't spend time re-discovering)
 
 - **`--context 1`** — rejected by the tool. One sentence back gives the model

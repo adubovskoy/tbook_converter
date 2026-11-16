@@ -161,7 +161,7 @@ func renderCandidates(ctx context.Context, c *Client, cands []glossCandidate,
 		firstEr error
 		wg      sync.WaitGroup
 	)
-	sem := make(chan struct{}, glossRenderWorkers)
+	sem := make(chan struct{}, c.Workers(glossRenderWorkers))
 	for _, b := range batches {
 		wg.Add(1)
 		go func(b batch) {

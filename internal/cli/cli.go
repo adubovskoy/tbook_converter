@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -375,6 +376,11 @@ func convert(cfg *config.Config, runStart time.Time) error {
 			via = cfg.Model + " (ollama at " + cfg.BaseURL + ")"
 		case config.ProviderLlamaCpp:
 			via = cfg.Model + " (llama.cpp at " + cfg.BaseURL + ")"
+		}
+		if client.Batched() {
+			via += " (OpenRouter Batch API)"
+			fmt.Println("Batch mode: each phase is submitted as one batch and waits for it — minutes to hours,\n" +
+				"  up to 96 h on Google. Ctrl-C is safe: the batch keeps running, re-run the same command to collect it.")
 		}
 		fmt.Printf("%s %s→%s via %s ...\n", pendingPhaseVerb(cfg, translatable, glossaries),
 			cfg.Source, strings.Join(cfg.Targets, ","), via)
@@ -796,6 +802,10 @@ func clientOptions(cfg *config.Config, model string, temperature float64) transl
 		MaxRetries: cfg.MaxRetries, Timeout: cfg.Timeout,
 		ProviderSort: cfg.ProviderSort, ProviderOrder: cfg.ProviderOrder,
 		Stats: statsLog,
+		// In-flight batches of a ":batch" model are journaled beside the cache,
+		// so the re-run after an interrupted wait collects them.
+		BatchDir: filepath.Join(cfg.CacheDir, "batches"),
+		OnBatch:  func(e translate.BatchEvent) { fmt.Printf("\n[%s] %s\n", time.Now().Format("15:04:05"), e) },
 	}
 }
 
@@ -976,7 +986,7 @@ func runLexcheckTarget(cfg *config.Config, sentences []*tbook.Sentence, target s
 // nsModel is the model component every cache namespace of this run builds on:
 // the model id plus the translate-prompt variant ("" for production).
 func nsModel(cfg *config.Config) string {
-	return cfg.Model + translate.TranslateVariant(cfg.Expressions, cfg.NoMirror)
+	return translate.BaseModel(cfg.Model) + translate.TranslateVariant(cfg.Expressions, cfg.NoMirror)
 }
 
 // finalModel is the cache namespace of the FINAL aligned entry: the glossary

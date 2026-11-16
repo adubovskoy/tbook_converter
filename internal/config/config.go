@@ -176,7 +176,7 @@ func Load(args []string) (*Config, error) {
 	provider := fs.String("provider", envOr("PROVIDER", "openrouter"),
 		"LLM backend: openrouter (metered API) | gonka (proxy.gonka.gg gateway; near-free) | claude (claude CLI on your Claude subscription; no API key) | ollama, llamacpp (local server; no key)")
 	model := fs.String("model", "",
-		"model id (default: MODEL env or "+defaultOpenRouterModel+" for openrouter; GONKA_MODEL env or "+defaultGonkaModel+" for gonka; CLAUDE_MODEL env or "+defaultClaudeModel+" for claude; OLLAMA_MODEL env or "+defaultOllamaModel+" for ollama; LLAMACPP_MODEL env or the served model for llamacpp)")
+		"model id (default: MODEL env or "+defaultOpenRouterModel+" for openrouter; GONKA_MODEL env or "+defaultGonkaModel+" for gonka; CLAUDE_MODEL env or "+defaultClaudeModel+" for claude; OLLAMA_MODEL env or "+defaultOllamaModel+" for ollama; LLAMACPP_MODEL env or the served model for llamacpp). An OpenRouter id ending in :batch runs through the asynchronous Batch API: half price, hours of latency, safe to interrupt and re-run")
 	cacheDir := fs.String("cache-dir", envOr("CACHE_DIR", ".tbook_cache"), "translation cache directory")
 	batchSize := fs.Int("batch-size", envInt("BATCH_SIZE", 16), "sentences per API request")
 	alignBatch := fs.Int("align-batch", envInt("ALIGN_BATCH", 0), "sentences per ALIGN request (0 = batch-size/4; small align batches curb positional drift)")

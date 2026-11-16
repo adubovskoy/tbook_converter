@@ -77,6 +77,17 @@ type Options struct {
 	// can see a <think> block that stripThink would remove. Called from every
 	// request goroutine: it must be safe for concurrent use.
 	OnContent func(content string)
+
+	// Batch API (an OpenRouter ":batch" model — see batch.go). BatchDir is
+	// where in-flight batch ids are journaled so a re-run reattaches to a batch
+	// instead of paying for it twice; "" keeps them in memory only. OnBatch
+	// receives lifecycle events for the caller to print. BatchWindow is the
+	// quiet period after which queued requests go out as one batch and
+	// BatchPoll the first status-poll delay; 0 = defaults, tests shorten them.
+	BatchDir    string
+	OnBatch     func(BatchEvent)
+	BatchWindow time.Duration
+	BatchPoll   time.Duration
 }
 
 // Client calls an OpenAI-style chat-completions API (OpenRouter, or a local
@@ -89,6 +100,8 @@ type Client struct {
 	// concurrent) start with the effort tier instead of each paying its own
 	// rejected request first.
 	mandatesReasoning atomic.Bool
+	// batch is the Batch API transport, nil for a synchronous model.
+	batch *batcher
 }
 
 // NewClient builds a client. Timeout applies per HTTP request. The transport
@@ -98,7 +111,11 @@ type Client struct {
 func NewClient(o Options) *Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConnsPerHost = 64
-	return &Client{opts: o, http: &http.Client{Timeout: o.Timeout, Transport: tr}}
+	c := &Client{opts: o, http: &http.Client{Timeout: o.Timeout, Transport: tr}}
+	if (o.Provider == "" || o.Provider == ProviderOpenRouter) && IsBatchModel(o.Model) {
+		c.batch = newBatcher(c)
+	}
+	return c
 }
 
 type message struct {
@@ -201,6 +218,9 @@ type apiError struct {
 	status   int
 	msg      string
 	provider string // backend label for the error message
+	// fatal marks a failure every remaining request would repeat (a rejected
+	// or failed batch): abort the run instead of retrying round after round.
+	fatal bool
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%s %d: %s", e.provider, e.status, e.msg) }
@@ -246,13 +266,20 @@ func (c *Client) chat(ctx context.Context, system, userJSON string, parse func(c
 			Temperature: c.opts.Temperature,
 			User:        c.opts.UserTag,
 		}
-		if c.opts.JSONMode {
+		// No JSON mode over the Batch API. Measured on google/gemini-3.8-flash:
+		// with response_format json_object the batch adapter flattens nested
+		// output — every align reply came back as a bare array of words (40 of
+		// 40 unparseable) while the same requests answered correctly
+		// synchronously, and in batch without the field. The parsers tolerate
+		// fences and prose, so nothing downstream needs the guarantee.
+		if c.opts.JSONMode && c.batch == nil {
 			req.ResponseFormat = &responseFormat{Type: "json_object"}
 		}
 		// Provider routing and usage accounting are OpenRouter extensions;
 		// keep them out of requests to other OpenAI-compatible servers.
 		if c.opts.Provider == "" || c.opts.Provider == ProviderOpenRouter {
-			if c.opts.ProviderSort != "" || len(c.opts.ProviderOrder) > 0 {
+			// The Batch API takes routing at the batch level, not per request.
+			if c.batch == nil && (c.opts.ProviderSort != "" || len(c.opts.ProviderOrder) > 0) {
 				req.Provider = &providerPrefs{Sort: c.opts.ProviderSort, Order: c.opts.ProviderOrder}
 			}
 			if c.opts.Stats != nil {
@@ -278,6 +305,9 @@ func (c *Client) chat(ctx context.Context, system, userJSON string, parse func(c
 		}
 		send = func(ctx context.Context, rec *statRec) (string, time.Duration, error) {
 			rec.ReqBytes = len(payload)
+			if c.batch != nil {
+				return c.batch.do(ctx, &req, payload, rec)
+			}
 			return c.once(ctx, payload, rec)
 		}
 		// The gonka gateway answers an IDENTICAL request body from its cache —
@@ -302,6 +332,9 @@ func (c *Client) chat(ctx context.Context, system, userJSON string, parse func(c
 				return false
 			}
 			c.mandatesReasoning.Store(true)
+			if c.batch != nil {
+				c.batch.noteReasoningMandatory()
+			}
 			req.Reasoning = reasoningMinimal()
 			next, mErr := json.Marshal(req)
 			if mErr != nil {
@@ -354,7 +387,7 @@ func (c *Client) chat(ctx context.Context, system, userJSON string, parse func(c
 			if ce, ok := errors.AsType[*cliError](err); ok && ce.perm {
 				return err // bad model / logged out — retrying cannot help
 			}
-			wait = backoff(attempt, retryAfter)
+			wait = c.retryWait(attempt, retryAfter)
 			continue
 		}
 		if c.opts.OnContent != nil {
@@ -367,7 +400,7 @@ func (c *Client) chat(ctx context.Context, system, userJSON string, parse func(c
 			if revary != nil {
 				revary(attempt + 1)
 			}
-			wait = backoff(attempt, 0)
+			wait = c.retryWait(attempt, 0)
 			continue
 		}
 		c.opts.Stats.log(rec)
@@ -579,8 +612,33 @@ func (c *Client) ChatJSON(ctx context.Context, system, userJSON string, out any)
 	})
 }
 
-// Model returns the model id this client sends requests with.
-func (c *Client) Model() string { return c.opts.Model }
+// Model returns the model id for cache keys: the id requests are sent with,
+// minus a ":batch" variant suffix (see BaseModel).
+func (c *Client) Model() string { return BaseModel(c.opts.Model) }
+
+// Batched reports whether requests go through the asynchronous Batch API.
+func (c *Client) Batched() bool { return c != nil && c.batch != nil }
+
+// Workers is the request parallelism a pass should run with: n as configured,
+// or effectively unbounded for a batch client, where every waiting request
+// joins the same batch and a limit would only split a phase into several
+// hours-long round trips.
+func (c *Client) Workers(n int) int {
+	if c.batch != nil {
+		return 1 << 20
+	}
+	return max(1, n)
+}
+
+// retryWait is the pause before a retry. A batch client does not sleep: the
+// retries of one batch must land in the same next batch, and the transport
+// paces itself.
+func (c *Client) retryWait(attempt int, retryAfter time.Duration) time.Duration {
+	if c.batch != nil {
+		return 0
+	}
+	return backoff(attempt, retryAfter)
+}
 
 // MaxRetries is the per-request retry budget this client was built with.
 func (c *Client) MaxRetries() int { return c.opts.MaxRetries }
@@ -628,24 +686,31 @@ func (c *Client) once(ctx context.Context, payload []byte, rec *statRec) (string
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	rec.Status = resp.StatusCode
+	return c.decodeChat(resp.StatusCode, resp.Header.Get("Retry-After"), body, rec)
+}
+
+// decodeChat turns one chat-completions exchange (status + body) into the
+// reply text, filling rec. Shared by the synchronous path and the Batch API,
+// whose per-request results carry the same status and body.
+func (c *Client) decodeChat(status int, retryAfter string, body []byte, rec *statRec) (string, time.Duration, error) {
+	rec.Status = status
 	rec.RespBytes = len(body)
 
-	if resp.StatusCode/100 != 2 {
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"))
+	if status/100 != 2 {
+		ra := parseRetryAfter(retryAfter)
 		msg := strings.TrimSpace(string(body))
 		var cr chatResponse
 		if json.Unmarshal(body, &cr) == nil && cr.Error != nil && cr.Error.Message != "" {
 			msg = cr.Error.Message
 		}
-		if resp.StatusCode == http.StatusNotFound {
+		if status == http.StatusNotFound {
 			return "", 0, &ModelNotFoundError{Model: c.opts.Model, Provider: c.providerLabel(),
 				BaseURL: c.opts.BaseURL, Served: servedFromError(msg), Message: clip(msg, 300)}
 		}
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return "", ra, &apiError{status: resp.StatusCode, msg: msg, provider: c.providerLabel()}
+		return "", ra, &apiError{status: status, msg: msg, provider: c.providerLabel()}
 	}
 
 	var cr chatResponse

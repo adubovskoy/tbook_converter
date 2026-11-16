@@ -261,6 +261,9 @@ func run() error {
 		MaxRetries: cfg.MaxRetries, Timeout: cfg.Timeout,
 		ProviderSort: cfg.ProviderSort, ProviderOrder: cfg.ProviderOrder,
 		Stats: statsLog,
+		// A ":batch" model: journal in-flight batches so a re-run collects them.
+		BatchDir: filepath.Join(*dstCache, "batches"),
+		OnBatch:  func(e translate.BatchEvent) { fmt.Printf("\n%s\n", e) },
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -277,7 +280,7 @@ func run() error {
 		t0      = time.Now()
 		g, gctx = errgroup.WithContext(ctx)
 	)
-	g.SetLimit(max(1, cfg.Concurrency))
+	g.SetLimit(client.Workers(cfg.Concurrency))
 	for _, start := range starts {
 		g.Go(func() error {
 			defer func() { _ = bar.Add(1) }()

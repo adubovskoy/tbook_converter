@@ -211,7 +211,7 @@ func (p *Pipeline) rawModel() string {
 	if p.CacheModel != "" {
 		return p.CacheModel
 	}
-	return p.Client.opts.Model
+	return p.Client.Model()
 }
 
 // cacheModel is the namespace of the FINAL aligned entry.
@@ -256,6 +256,7 @@ func ctxSuffix(ctxN int) string {
 // CacheKeyModel returns the cache-key model component for a model and an
 // optional glossary hash (empty hash = plain model).
 func CacheKeyModel(model, glossaryHash string) string {
+	model = BaseModel(model)
 	if glossaryHash == "" {
 		return model
 	}
@@ -844,7 +845,7 @@ func (p *Pipeline) phaseBatches(ctx context.Context, system string, items []item
 	bar := progressbar.Default(int64(len(batches)), ph.String())
 	p.updateBarDescription(bar, ph.String())
 	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(max(1, p.Concurrency))
+	g.SetLimit(p.Client.Workers(p.Concurrency))
 	for _, batch := range batches {
 		batch := batch
 		g.Go(func() error {
@@ -946,6 +947,9 @@ func abortOnly(err error) error {
 	}
 	if ce, ok := errors.AsType[*cliError](err); ok && ce.perm {
 		return err
+	}
+	if ae, ok := errors.AsType[*apiError](err); ok && ae.fatal {
+		return err // a rejected or failed batch: the next one fails the same way
 	}
 	return nil
 }
