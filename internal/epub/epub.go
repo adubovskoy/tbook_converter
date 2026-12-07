@@ -51,6 +51,7 @@ type Book struct {
 	Chapters   []segment.ParsedChapter
 	Images     map[string][]byte    // output entry name ("images/imgN.ext") → bytes
 	Notes      []segment.ParsedNote // in first-reference order
+	Warnings   []string             // spine documents that could not be parsed
 }
 
 // Options tunes parsing.
@@ -266,6 +267,7 @@ func ParseOpts(epubPath string, opts Options) (*Book, error) {
 			}
 		}
 		tocMode = true
+		book.Warnings = nil // the walk repeats them
 		walkSpine()
 	}
 
@@ -310,6 +312,11 @@ func (p *parser) skipDoc(name, title string) bool {
 	}
 	if !p.opts.SkipMatter {
 		return false
+	}
+	// "content.xhtml" is the usual name of a single-file book's whole text, not
+	// a table of contents.
+	if strings.EqualFold(base, "content") {
+		return isMatter(title)
 	}
 	return isMatter(title) || isMatter(strings.NewReplacer("_", " ", "-", " ").Replace(base))
 }
@@ -405,8 +412,11 @@ func cleanupSceneBreaks(ch *segment.ParsedChapter) {
 // break/body) plus inline italic/bold spans and footnote marks; body images
 // become figure paragraphs and tables become table paragraphs.
 func (p *parser) parseDoc(docName string, content []byte, current *segment.ParsedChapter, out *[]segment.ParsedChapter, tocMode bool) *segment.ParsedChapter {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(fixSelfClosing(string(content))))
+	doc, err := parseHTML(content)
 	if err != nil {
+		if p.book != nil {
+			p.book.Warnings = append(p.book.Warnings, docName+": "+err.Error())
+		}
 		return current
 	}
 	consumed := map[*html.Node]bool{}
@@ -1013,6 +1023,21 @@ func resolve(opfDir, href string) string {
 		return path.Clean(href)
 	}
 	return path.Clean(opfDir + "/" + href)
+}
+
+var divTagRE = regexp.MustCompile(`(?i)</?div\b[^>]*>`)
+
+// parseHTML parses an XHTML document. The HTML parser refuses nesting deeper
+// than 512 elements; some converters (Doxillion) open a <div> per paragraph and
+// close them all at the end. Prose lives in <p>, so such a document is retried
+// with every <div> tag removed.
+func parseHTML(content []byte) (*goquery.Document, error) {
+	s := fixSelfClosing(string(content))
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(s))
+	if err != nil && strings.Contains(err.Error(), "open stack of elements exceeds") {
+		doc, err = goquery.NewDocumentFromReader(strings.NewReader(divTagRE.ReplaceAllString(s, "")))
+	}
+	return doc, err
 }
 
 func readNamed(files map[string]*zip.File, name string) ([]byte, error) {

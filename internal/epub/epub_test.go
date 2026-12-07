@@ -333,3 +333,53 @@ func TestParseNoBoundariesFallsBackToSpineDocs(t *testing.T) {
 		t.Errorf("chapter 2 text = %q", got)
 	}
 }
+
+// Doxillion opens a <div> per paragraph and closes them all at the end; past
+// 512 levels the HTML parser gives up, which used to drop the whole book.
+func TestParseDeeplyNestedDivs(t *testing.T) {
+	var body strings.Builder
+	const n = 700
+	for i := 0; i < n; i++ {
+		body.WriteString(`<div style="text-align:justify"><p><span>Строка номер ` + itoa(i) + `.</span></p>`)
+	}
+	body.WriteString(strings.Repeat(`</div>`, n))
+	fp := writeEPUB(t, map[string]string{
+		"META-INF/container.xml": `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+		"OEBPS/package.opf": `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:language>und</dc:language></metadata>` +
+			`<manifest><item id="text" href="text.xhtml" media-type="application/xhtml+xml"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>` +
+			`<spine toc="ncx"><itemref idref="text"/></spine></package>`,
+		"OEBPS/toc.ncx": `<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap>` +
+			`<navPoint id="s1"><navLabel><text>Section 1</text></navLabel><content src="text.xhtml#chapter1"/></navPoint>` +
+			`<navPoint id="s2"><navLabel><text>Section 2</text></navLabel><content src="text.xhtml#chapter2"/></navPoint></navMap></ncx>`,
+		"OEBPS/text.xhtml": `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title></title></head><body><div id="chapter1"></div>` +
+			body.String() + `</body></html>`,
+	})
+	book, err := Parse(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := 0
+	for _, ch := range book.Chapters {
+		got += len(ch.Paragraphs)
+	}
+	if got < n {
+		t.Fatalf("got %d paragraphs, want at least %d (warnings: %v)", got, n, book.Warnings)
+	}
+	if len(book.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", book.Warnings)
+	}
+}
+
+func TestSkipDocKeepsSingleFileContent(t *testing.T) {
+	p := newTestParser()
+	p.opts.SkipMatter = true
+	if p.skipDoc("OEBPS/content.xhtml", "") {
+		t.Error("content.xhtml skipped as matter")
+	}
+	if !p.skipDoc("OEBPS/contents.xhtml", "") || !p.skipDoc("OEBPS/toc.xhtml", "") {
+		t.Error("a contents/toc file is no longer skipped")
+	}
+	if !p.skipDoc("OEBPS/content.xhtml", "Table of Contents") {
+		t.Error("a TOC title must still skip, whatever the file name")
+	}
+}

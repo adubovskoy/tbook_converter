@@ -42,7 +42,7 @@ func (p *parser) resolveNotes() {
 		if !ok {
 			doc = nil
 			if content, err := readNamed(p.files, t.file); err == nil {
-				if d, err := goquery.NewDocumentFromReader(strings.NewReader(fixSelfClosing(string(content)))); err == nil {
+				if d, err := parseHTML(content); err == nil {
 					doc = d
 				}
 			}

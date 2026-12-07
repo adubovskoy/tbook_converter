@@ -170,6 +170,9 @@ func convert(cfg *config.Config, runStart time.Time) error {
 		}
 		fmt.Printf("  %q by %s — %d chapters, cover: %s, %d images, %d notes\n",
 			book.Title, book.Author, len(chapters), coverState, len(book.Images), len(book.Notes))
+		for _, w := range book.Warnings {
+			fmt.Fprintf(os.Stderr, "  warning: %s\n", w)
+		}
 
 		outChapters, sentences = segment.BuildSentenceObjects(chapters, cfg.Source)
 		notes, noteSents, citeSents = segment.BuildNotes(book.Notes, cfg.Source)
@@ -1426,7 +1429,7 @@ func runEstimate(cfg *config.Config) error {
 		Chapters:      len(outChapters),
 		Sentences:     len(sentences),
 		NoteSentences: len(noteSents) + len(citeSents),
-		Warnings:      []string{}, // [] not null in the JSON
+		Warnings:      append([]string{}, book.Warnings...), // [] not null in the JSON
 	}
 	for _, s := range sentences {
 		est.Words += len(s.Words)
@@ -1469,6 +1472,10 @@ func normalizeLang(tag string) string {
 		if r < 'a' || r > 'z' {
 			return ""
 		}
+	}
+	switch tag {
+	case "und", "mul", "zxx", "mis": // ISO 639 "no specific language" codes
+		return ""
 	}
 	if two, ok := iso3to2[tag]; ok {
 		return two
