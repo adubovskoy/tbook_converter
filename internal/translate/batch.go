@@ -56,6 +56,10 @@ const (
 	// OpenRouter deletes a batch 30 days after submission; a journal record
 	// older than that can never be answered.
 	batchRetention = 30 * 24 * time.Hour
+	// A fresh batch is not readable at once: GET /batches/{id} answers 404 for
+	// several seconds after the POST that created it. Inside this window a 404
+	// means "not visible yet", not "gone".
+	batchVisibilityGrace = 2 * time.Minute
 
 	defaultBatchWindow = 2 * time.Second
 	// The first poll is early on purpose: a batch that fails validation (the
@@ -227,6 +231,7 @@ type batchReply struct {
 // batchWatch is one batch being polled, and the calls waiting on it.
 type batchWatch struct {
 	id      string
+	created time.Time
 	phase   string // of the first call that waited on it; set before the watch starts
 	ids     []string
 	waiters map[string][]*batchWaiter // by custom id; guarded by batcher.mu
@@ -423,7 +428,7 @@ func (b *batcher) submit(reqs []*batchWaiter, waiters map[string][]*batchWaiter)
 		time.Sleep(backoff(attempt, retryAfter))
 	}
 
-	bw := &batchWatch{id: obj.ID, phase: reqs[0].phase, polling: true, waiters: map[string][]*batchWaiter{}}
+	bw := &batchWatch{id: obj.ID, created: time.Now(), phase: reqs[0].phase, polling: true, waiters: map[string][]*batchWaiter{}}
 	b.mu.Lock()
 	for _, w := range reqs {
 		bw.ids = append(bw.ids, w.id)
@@ -489,6 +494,8 @@ func (b *batcher) watch(bw *batchWatch) {
 				ae.fatal = true
 				b.deliver(bw, nil, err)
 				return
+			case isAPI && ae.status == http.StatusNotFound && time.Since(bw.created) < batchVisibilityGrace:
+				// Not visible yet: keep polling.
 			case isAPI && (ae.status == http.StatusNotFound || ae.status == http.StatusGone):
 				b.removeRecord(bw.id)
 				ae.status = http.StatusBadGateway // retryable: the request is submitted afresh
@@ -677,7 +684,7 @@ func (b *batcher) loadJournalLocked() {
 		if BaseModel(rec.Model) != BaseModel(b.c.opts.Model) {
 			continue
 		}
-		bw := &batchWatch{id: rec.ID, ids: rec.Requests, waiters: map[string][]*batchWaiter{}}
+		bw := &batchWatch{id: rec.ID, created: time.Unix(rec.Created, 0), ids: rec.Requests, waiters: map[string][]*batchWaiter{}}
 		for _, id := range rec.Requests {
 			b.inflight[id] = bw
 		}

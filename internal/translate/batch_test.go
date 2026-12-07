@@ -32,6 +32,9 @@ type fakeBatchAPI struct {
 	// reply is the model's message content for one request body.
 	reply func(body map[string]any) string
 	hold  bool // keep every batch in_progress
+	// invisible > 0: GET answers 404 for this many polls of a new batch, as
+	// the real API does for a few seconds after the submit.
+	invisible int
 }
 
 type fakeSub struct {
@@ -85,7 +88,12 @@ func (f *fakeBatchAPI) serve(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			f.polls[id]++
-			if f.hold || f.polls[id] == 1 {
+			if f.polls[id] <= f.invisible {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprintf(w, `{"error":{"code":404,"message":"Batch job %s not found."}}`, id)
+				return
+			}
+			if f.hold || f.polls[id] == f.invisible+1 {
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "in_progress",
 					"request_counts": map[string]int{"total": len(sub.Requests)}})
 				return
@@ -198,6 +206,18 @@ func TestBatchCoalescesAConcurrentPhaseIntoOneBatch(t *testing.T) {
 	}
 	if _, ok := sub.Requests[0].Body["response_format"]; ok {
 		t.Errorf("JSON mode must stay off in batch requests: it flattens nested replies")
+	}
+}
+
+func TestBatchWaitsOutTheVisibilityLagAfterSubmit(t *testing.T) {
+	f := newFakeBatchAPI(t)
+	f.invisible = 3
+	out, err := f.client(t.TempDir()).TranslateText(context.Background(), "sys", `[{"id":"1","src":"Hi"}]`)
+	if err != nil || out["1"] != "ok" {
+		t.Fatalf("call: %v, %v", out, err)
+	}
+	if n := len(f.submissions()); n != 1 {
+		t.Errorf("submitted %d times — a 404 right after the submit must not resubmit", n)
 	}
 }
 
