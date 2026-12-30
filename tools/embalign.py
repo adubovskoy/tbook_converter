@@ -535,6 +535,10 @@ def main():
               f"for CONTENT source words argmax left unaligned ({len(stop)} "
               f"{args.src_lang} closed-class words stay dark)", file=sys.stderr)
 
+    # The protocol is UTF-8 JSONL; Windows pipes default to the ANSI code page,
+    # which garbles non-Latin words and fails almost every sentence.
+    sys.stdin.reconfigure(encoding="utf-8")
+
     print(f"loading {args.model} ...", file=sys.stderr)
     torch.set_num_threads(max(1, args.threads))
     tokenizer = AutoTokenizer.from_pretrained(args.model)
